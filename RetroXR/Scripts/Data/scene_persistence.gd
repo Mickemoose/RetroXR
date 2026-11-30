@@ -73,6 +73,8 @@ const _NUMBER_FIELDS := [
 	# A machine's touch screen feel: touch and lift-off distances (mm) and the touch
 	# haptic (0-1) -- see TouchFeel. Absent means the screen's own.
 	"touch_mm", "lift_mm", "touch_haptic",
+	# The server progress the room last saw confirmed (PDFBook.server_progress_base).
+	"server_progress",
 ]
 const _BOOL_FIELDS := ["video_out", "ignore_gravity", "crt_enabled", "half_pages", "right_to_left", "stuck",
 	"locked", "hardback", "sticks", "cabinet_art", "attract_on",
@@ -3556,7 +3558,7 @@ func _game_case_fields(c: RetroGameCase, _node_to_id: Dictionary) -> Dictionary:
 
 func _book_fields(book: PDFBook, _node_to_id: Dictionary) -> Dictionary:
 	var page := book.net_get_page()
-	return {
+	var fields := {
 		"pdf_path": book.pdf_path,
 		"half_pages": book.half_page_mode,
 		"right_to_left": book.is_right_to_left(),
@@ -3565,6 +3567,9 @@ func _book_fields(book: PDFBook, _node_to_id: Dictionary) -> Dictionary:
 		"page_state": int(page.get("state", 0)),
 		"page_leaf": int(page.get("leaf", 0)),
 	}
+	if BookServers.is_remote(book.pdf_path):
+		fields["server_progress"] = book.server_progress_now()
+	return fields
 
 
 func _vcr_player_fields(vcr: VCRPlayer, node_to_id: Dictionary) -> Dictionary:
@@ -4620,6 +4625,8 @@ func _load_book(data: Dictionary) -> Node3D:
 		book.reading_direction = PDFBook.ReadingDirection.RIGHT_TO_LEFT
 	book.size_scale = data.get("size_scale", 1.0)
 	book.hardback = data.get("hardback", false)
+	# Set before the path, which starts the load that reads it.
+	book.server_progress_base = int(data.get("server_progress", BookServerProgress.NONE))
 	# A scraped manual lives under roms/<systemid>/media/, so it moves
 	# with the folder exactly as a ROM does.
 	book.pdf_path = RomLibrary.relocate(str(data.get("pdf_path", "")))

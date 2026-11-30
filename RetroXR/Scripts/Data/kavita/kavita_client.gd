@@ -19,9 +19,10 @@ static var _bearer_for := ""
 
 
 ## {ok, code, error, data} for a JSON endpoint. `host` parents the HTTPRequest.
+## `quiet` leaves a failure unlogged for a caller that logs its own, such as a progress write.
 static func request_json(host: Node, cfg: KavitaConfig, endpoint: String,
-		method: int = HTTPClient.METHOD_GET, body: Variant = null) -> Dictionary:
-	return await _send(host, cfg, endpoint, method, body, "", 30.0)
+		method: int = HTTPClient.METHOD_GET, body: Variant = null, quiet := false) -> Dictionary:
+	return await _send(host, cfg, endpoint, method, body, "", 30.0, Callable(), quiet)
 
 
 ## Download `endpoint` into `path` (via a .part file). {ok, code, error}.
@@ -31,14 +32,7 @@ static func download(host: Node, cfg: KavitaConfig, endpoint: String, path: Stri
 		on_progress: Callable = Callable()) -> Dictionary:
 	var part := path + ".part"
 	var res: Dictionary = await _send(host, cfg, endpoint, HTTPClient.METHOD_GET, null, part, 0.0, on_progress)
-	if not res.ok:
-		DirAccess.remove_absolute(part)
-		return res
-	if DirAccess.rename_absolute(part, path) != OK:
-		DirAccess.remove_absolute(part)
-		push_warning("[Kavita] could not move %s into place" % part)
-		return {"ok": false, "code": 0, "error": "could not save the file", "data": null}
-	return res
+	return BookServerHttp.move_into_place(res, part, path, "Kavita")
 
 
 ## A comic of any archive Kavita reads (CBR, CB7, CBT, CBZ) saved as a CBZ at
@@ -54,52 +48,16 @@ static func fetch_comic_as_cbz(host: Node, cfg: KavitaConfig, chapter_id: int, p
 			pages = int((info.data as Dictionary).get("pages", 0))
 	if pages <= 0:
 		return {"ok": false, "code": 0, "error": "Kavita gave no page count", "data": null}
-	var part := path + ".part"
-	var page_tmp := path + ".page"
-	var zip := ZIPPacker.new()
-	if zip.open(part) != OK:
-		return {"ok": false, "code": 0, "error": "could not write the file", "data": null}
-	print("[Kavita] chapter %d: fetching %d pages into a CBZ" % [chapter_id, pages])
-	var res: Dictionary = {"ok": true, "code": 200, "error": "", "data": null}
-	for page in pages:
+	var fetch := func(page: int, to_path: String) -> Dictionary:
 		# apiKey in the query as well as the header: Kavita's image endpoints read it there.
-		res = await _send(host, cfg, "/api/Reader/image?chapterId=%d&page=%d&extractPdf=false&apiKey=%s"
-			% [chapter_id, page, cfg.auth_key.uri_encode()], HTTPClient.METHOD_GET, null, page_tmp, 60.0)
-		if not res.ok:
-			break
-		var bytes := FileAccess.get_file_as_bytes(page_tmp)
-		var ext := image_extension(bytes)
-		if ext.is_empty():
-			res = {"ok": false, "code": 0, "error": "page %d is not an image" % (page + 1), "data": null}
-			break
-		zip.start_file("%04d.%s" % [page + 1, ext])
-		zip.write_file(bytes)
-		zip.close_file()
-		if on_progress.is_valid():
-			on_progress.call(page + 1, pages)
-	zip.close()
-	DirAccess.remove_absolute(page_tmp)
-	if not res.ok:
-		DirAccess.remove_absolute(part)
-		return res
-	if DirAccess.rename_absolute(part, path) != OK:
-		DirAccess.remove_absolute(part)
-		return {"ok": false, "code": 0, "error": "could not save the file", "data": null}
-	print("[Kavita] chapter %d saved as %s" % [chapter_id, path])
-	return res
+		return await _send(host, cfg, "/api/Reader/image?chapterId=%d&page=%d&extractPdf=false&apiKey=%s"
+			% [chapter_id, page, cfg.auth_key.uri_encode()], HTTPClient.METHOD_GET, null, to_path, 60.0)
+	return await BookServerHttp.pages_to_cbz(fetch, pages, path, on_progress, "Kavita", "chapter %d" % chapter_id)
 
 
 ## "png", "jpg" or "webp" from an image's first bytes, "" for anything else.
 static func image_extension(bytes: PackedByteArray) -> String:
-	if bytes.size() < 12:
-		return ""
-	if bytes[0] == 0x89 and bytes[1] == 0x50:
-		return "png"
-	if bytes[0] == 0xFF and bytes[1] == 0xD8:
-		return "jpg"
-	if bytes.slice(0, 4).get_string_from_ascii() == "RIFF" and bytes.slice(8, 12).get_string_from_ascii() == "WEBP":
-		return "webp"
-	return ""
+	return BookServerHttp.image_extension(bytes)
 
 
 ## Ask the server whether this key works: its libraries, so a pass also says what
@@ -136,7 +94,7 @@ static func _headers(cfg: KavitaConfig) -> PackedStringArray:
 
 static func _send(host: Node, cfg: KavitaConfig, endpoint: String, method: int,
 		body: Variant, download_to: String, timeout: float,
-		on_progress: Callable = Callable()) -> Dictionary:
+		on_progress: Callable = Callable(), quiet := false) -> Dictionary:
 	if cfg.base_url.is_empty() or cfg.auth_key.is_empty():
 		return {"ok": false, "code": 0, "error": "Kavita is not set up", "data": null}
 	var res := await _raw(host, cfg.base_url + endpoint, _headers(cfg), method, body, download_to, timeout, on_progress)
@@ -145,7 +103,7 @@ static func _send(host: Node, cfg: KavitaConfig, endpoint: String, method: int,
 		print("[Kavita] %s refused x-api-key (401); trying /api/Plugin/authenticate" % endpoint)
 		if await _exchange_key(host, cfg):
 			res = await _raw(host, cfg.base_url + endpoint, _headers(cfg), method, body, download_to, timeout, on_progress)
-	if not res.ok:
+	if not res.ok and not quiet:
 		push_warning("[Kavita] %s %s failed: %s (HTTP %d)" % [
 			"POST" if method == HTTPClient.METHOD_POST else "GET", endpoint, res.error, int(res.code)])
 	return res
@@ -168,48 +126,4 @@ static func _exchange_key(host: Node, cfg: KavitaConfig) -> bool:
 static func _raw(host: Node, url: String, headers: PackedStringArray, method: int,
 		body: Variant, download_to: String, timeout: float,
 		on_progress: Callable = Callable()) -> Dictionary:
-	if not is_instance_valid(host) or not host.is_inside_tree():
-		return {"ok": false, "code": 0, "error": "menu closed", "data": null}
-	var req := HTTPRequest.new()
-	req.use_threads = true
-	req.max_redirects = 0
-	req.timeout = timeout
-	if not download_to.is_empty():
-		req.download_file = download_to
-	host.add_child(req)
-	var all := PackedStringArray(headers)
-	if download_to.is_empty():
-		all.append("Accept: application/json")
-	var payload := ""
-	if body != null:
-		all.append("Content-Type: application/json")
-		payload = JSON.stringify(body)
-	var err := req.request(url, all, method, payload)
-	if err != OK:
-		req.queue_free()
-		return {"ok": false, "code": 0, "error": "request failed (%s)" % error_string(err), "data": null}
-	var result: Array = []
-	if on_progress.is_valid():
-		# Polled a frame at a time, so the caller can draw a bar while it runs.
-		var box := {"done": false, "result": []}
-		req.request_completed.connect(func(r: int, c: int, h: PackedStringArray, b: PackedByteArray) -> void:
-			box.result = [r, c, h, b]
-			box.done = true, CONNECT_ONE_SHOT)
-		while not box.done and is_instance_valid(req) and req.is_inside_tree():
-			on_progress.call(req.get_downloaded_bytes(), req.get_body_size())
-			await req.get_tree().process_frame
-		if not box.done:
-			return {"ok": false, "code": 0, "error": "menu closed", "data": null}
-		result = box.result
-	else:
-		result = await req.request_completed
-	req.queue_free()
-	var code := int(result[1])
-	if int(result[0]) != HTTPRequest.RESULT_SUCCESS:
-		return {"ok": false, "code": code, "error": "no reply (result %d)" % int(result[0]), "data": null}
-	if code < 200 or code >= 300:
-		return {"ok": false, "code": code, "error": "HTTP %d" % code, "data": null}
-	var data: Variant = null
-	if download_to.is_empty():
-		data = JSON.parse_string((result[3] as PackedByteArray).get_string_from_utf8())
-	return {"ok": true, "code": code, "error": "", "data": data}
+	return await BookServerHttp.send(host, url, headers, method, body, download_to, timeout, on_progress)

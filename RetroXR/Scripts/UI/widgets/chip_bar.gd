@@ -155,8 +155,9 @@ func _chip(key: String, text: String, icon: Texture2D, sub: bool, on_press: Call
 	if sub:
 		btn.add_theme_font_size_override("font_size", SUB_FONT)
 	if icon != null:
+		# Never expanded, because a Button leaves an expanded icon out of its minimum
+		# width and a chip as wide as its word then drew no logo.
 		btn.icon = icon
-		btn.expand_icon = true
 		btn.add_theme_constant_override("icon_max_width", height - 12)
 	# Release mode, and the bar sets which chip is on: a Viewport2Din3D click can
 	# arrive as two presses, which would toggle a self-toggling chip back off.

@@ -23,8 +23,8 @@ signal spawn_requested(type: String)
 signal spawn_cartridge_requested(rom_path: String, game_label: String, systemid: String,
 		options: Dictionary)
 signal spawn_manual_requested(pdf_path: String)
-## A book from Kavita, and whether its library reads right to left (Manga).
-signal spawn_kavita_book_requested(pdf_path: String, right_to_left: bool)
+## A book from a book server, and whether the server reads it right to left (Manga).
+signal spawn_server_book_requested(pdf_path: String, right_to_left: bool)
 ## A NAOMI GD-ROM game's key chip, for the game at `rom_path` (its row's chip button: the game itself spawns as its
 ## disc, and a hand holds one thing at a time).
 signal spawn_key_requested(rom_path: String)
@@ -199,7 +199,8 @@ var _controllers_vbox: VBoxContainer = null
 var _power_vbox: VBoxContainer
 var _objects_vbox: VBoxContainer
 var _books_vbox: VBoxContainer = null
-var _kavita_browser: KavitaBrowser = null
+## The book servers' browsers (Kavita, Komga), kept across Books tab rebuilds.
+var _server_browsers: Array[BookServerBrowser] = []
 ## The TVs tab's rows. Kept so a mod applied mid-session can add its cabinets.
 var _tvs_vbox: VBoxContainer = null
 var _videos_vbox: VBoxContainer = null
@@ -3071,9 +3072,10 @@ static func _disconnect_all(sig: Signal) -> void:
 func _populate_books_tab() -> void:
 	if not _books_vbox:
 		return
-	# Kept across rebuilds, so a Kavita download carries on while the tab repopulates.
-	if is_instance_valid(_kavita_browser) and _kavita_browser.get_parent() == _books_vbox:
-		_books_vbox.remove_child(_kavita_browser)
+	# Kept across rebuilds, so a server's download carries on while the tab repopulates.
+	for browser: BookServerBrowser in _server_browsers:
+		if is_instance_valid(browser) and browser.get_parent() == _books_vbox:
+			_books_vbox.remove_child(browser)
 	_clear_vbox(_books_vbox)
 	var books := RomLibrary.scan_books()
 	if books.is_empty():
@@ -3090,15 +3092,18 @@ func _populate_books_tab() -> void:
 		btn.pressed.connect(spawn_manual_requested.emit.bind(book["path"]))
 		_books_vbox.add_child(btn)
 	_books_vbox.add_child(MenuStyle.spacer(8))
-	# Kavita's libraries under the books on this device, hidden while it is not set up.
-	if not is_instance_valid(_kavita_browser):
-		_kavita_browser = KavitaBrowser.new()
-		_kavita_browser.notifier = notify
-		_kavita_browser.book_selected.connect(spawn_kavita_book_requested.emit)
-		_books_vbox.add_child(_kavita_browser)
-	else:
-		_books_vbox.add_child(_kavita_browser)
-		_kavita_browser.refresh()
+	# The book servers' libraries under the books on this device, each hidden while not set up.
+	if _server_browsers.is_empty():
+		for browser: BookServerBrowser in [KavitaBrowser.new(), KomgaBrowser.new()]:
+			browser.notifier = notify
+			browser.book_selected.connect(spawn_server_book_requested.emit)
+			_server_browsers.append(browser)
+			_books_vbox.add_child(browser)
+		return
+	for browser: BookServerBrowser in _server_browsers:
+		if is_instance_valid(browser):
+			_books_vbox.add_child(browser)
+			browser.refresh()
 
 
 func _populate_videos_tab() -> void:

@@ -32,7 +32,8 @@ var _out := "user://menu_look_probe"
 var _only := PackedStringArray()
 var _games := ""
 var _system := ""
-## `--tabs=Electronics,Power`: of a page's tabs, only these.
+## `--tabs=Electronics,Power`: of a page's tabs, only these. A chip that folds
+## several tabs together counts as each of them (`--tabs=Books` under OPTIONS).
 ## `--pictures --ship --copies -- --no-mods`: the ship step for the menu's things.
 ## Every token the pages stand for (every system's page, every color a tile
 ## turns to: SpawnView.collect_page_tokens) is built for real, and its picture
@@ -136,13 +137,15 @@ func _ready() -> void:
 		for i in tabs.get_tab_count():
 			if tabs.is_tab_hidden(i):
 				continue
-			if not _tabs.is_empty() and not _tabs.has(tabs.get_tab_title(i).to_upper()):
+			var title := tabs.get_tab_title(i)
+			var group := _chip_group_of(tabs, title)
+			if not _tabs.is_empty() and not _tabs.has(title.to_upper()) and not _tabs.has(group.to_upper()):
 				continue
 			tabs.current_tab = i
 			await _settle(30)
 			if _pictures:
 				await get_tree().create_timer(_wait).timeout
-			await _shoot("%s_%s" % [label, tabs.get_tab_title(i)])
+			await _shoot("%s_%s" % [label, title if group.is_empty() else "%s_%s" % [group, title]])
 	if _ship:
 		_ship_pictures()
 	print("[lookprobe] wrote %d stills to %s" % [_shots, ProjectSettings.globalize_path(_out)])
@@ -403,6 +406,14 @@ func _visible_tabs() -> TabContainer:
 		if t.is_visible_in_tree():
 			return t
 	return null
+
+
+## The ChipBar chip a tab is folded under, or "" for a tab with its own chip.
+func _chip_group_of(tabs: TabContainer, title: String) -> String:
+	var bar: ChipBar = null
+	if tabs.get_parent() != null:
+		bar = tabs.get_parent().get_child(0) as ChipBar
+	return str(bar._group_of.get(title, "")) if bar != null else ""
 
 
 func _shoot(shot: String) -> void:

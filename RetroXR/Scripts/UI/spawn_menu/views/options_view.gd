@@ -1,5 +1,5 @@
 ## SpawnMenuOptionsView — the menu's OPTIONS tab: comfort settings, the on/off
-## switches, and the RomM / ScreenScraper server setup.
+## switches, and the RomM / ScreenScraper / book server setup.
 ##
 ## Unlike the other tabs this one is a control surface over services the menu
 ## owns, so it is handed them by setup() rather than reaching for them. What it
@@ -111,6 +111,9 @@ var _last_scan_frame: int = -1
 
 const SCAN_BTN_WIDTH := 64
 
+## Tabs that share one ChipBar chip, with each server as a chip on its second row.
+const TAB_GROUPS := {"Books": ["Kavita", "Komga"]}
+
 ## Width of the build plate's field-name column, so the values sit in a column.
 const PLATE_FIELD_W := 120
 
@@ -201,6 +204,7 @@ func _build() -> void:
 		_build_file_server_options(_page("File Server"))
 	_build_romm_options(_page("RomM", MenuIcons.romm_mark()))
 	_build_kavita_options(_page("Kavita", MenuIcons.kavita_mark()))
+	_build_komga_options(_page("Komga", MenuIcons.komga_mark()))
 	_build_scraper_options(_page("Scraper"))
 	_build_retroachievements_options(_page("RetroAchievements"))
 	_build_debug_options(_page("Debug"))
@@ -210,7 +214,7 @@ func _build() -> void:
 	_tabs.tab_changed.connect(func(_i: int) -> void: scroll_changed.emit(active_scroll()))
 	# A mod may add a tab of its own here (ModApi.register_menu_page).
 	MenuPageCatalog.add_tabs("options", _tabs, null)
-	add_child(TabStrip.wrap(_tabs))
+	add_child(TabStrip.wrap(_tabs, TAB_GROUPS))
 
 	# What the headset can do is known only once its session is up: asked again
 	# whenever the page comes into view.
@@ -1750,16 +1754,16 @@ func _save_romm_config() -> void:
 	StateSync.setup(romm_config)
 
 
-## The Kavita server the Books tab browses, signed in with an Auth Key (Kavita's
-## Preferences > Clients), never a password. Pasting the OPDS URL from that page
-## into either field fills in both.
+## The Kavita server that SPAWN > Books browses, signed in with an Auth Key
+## (Kavita's Preferences > Clients), never a password. Pasting the OPDS URL from
+## that page into either field fills in both.
 func _build_kavita_options(vbox: VBoxContainer) -> void:
 	vbox.add_child(MenuStyle.spacer(10))
 	var cfg := KavitaConfig.new()
 	cfg.load_config()
 
 	MenuStyle.menu_switch_row(vbox, "Enable Kavita library", cfg.enabled,
-			"Browse and download books from Kavita on the Books tab") \
+			"Browse and download books from Kavita on SPAWN > Books") \
 		.toggled.connect(func(on: bool) -> void:
 			cfg.enabled = on
 			cfg.save_config()
@@ -1807,9 +1811,90 @@ func _build_kavita_options(vbox: VBoxContainer) -> void:
 		+ "OPDS URL (it ends in the key). The account needs download permission."))
 
 	# Downloaded books past this go, least recently used first (KavitaCache).
+	_add_book_server_budget(vbox, cfg, KavitaCache.ROOT, func() -> String: return KavitaCache.dir_for(cfg),
+		"KavitaCache")
+	_add_book_server_test(vbox, "Kavita", func() -> Dictionary:
+		return await KavitaClient.test_connection(self, cfg))
+
+
+## The Komga server that SPAWN > Books browses over OPDS. Username + password is for
+## servers older than Komga 1.20, which have no API keys.
+func _build_komga_options(vbox: VBoxContainer) -> void:
+	vbox.add_child(MenuStyle.spacer(10))
+	var cfg := KomgaConfig.new()
+	cfg.load_config()
+
+	MenuStyle.menu_switch_row(vbox, "Enable Komga library", cfg.enabled,
+			"Browse and download books from Komga on SPAWN > Books") \
+		.toggled.connect(func(on: bool) -> void:
+			cfg.enabled = on
+			cfg.save_config()
+			print("[Komga] enabled -> %s" % on))
+
+	# Lambdas capture locals by value, so the handlers share the rows through a dictionary.
+	var ui := {}
+	var note := MenuStyle.label("", 15, MenuStyle.COLOR_BTN_UPD)
+	var refresh_note := func() -> void:
+		note.visible = not cfg.is_encrypted()
+		note.text = "! Unencrypted (http). Your API key or password is sent in the clear."
+
+	ui.url = _add_options_text_field(vbox, "Server URL", cfg.base_url,
+		func(text: String) -> void:
+			cfg.base_url = KomgaConfig.normalize_url(text)
+			(ui.url as LineEdit).text = cfg.base_url
+			cfg.save_config()
+			refresh_note.call())
+	vbox.add_child(note)
+	refresh_note.call()
+
+	var show_mode_rows := func() -> void:
+		var basic := cfg.auth_mode == KomgaConfig.AUTH_BASIC
+		(ui.key as LineEdit).get_parent().visible = not basic
+		(ui.user as LineEdit).get_parent().visible = basic
+		(ui.password as LineEdit).get_parent().visible = basic
+	# VRDropdown, never OptionButton: every Viewport2Din3D click fires twice.
+	var mode_drop := VRDropdown.create("Sign in with",
+		[["API key", KomgaConfig.AUTH_API_KEY],
+		 ["Username + password", KomgaConfig.AUTH_BASIC]],
+		cfg.auth_mode, 1, Vector2(300, 56), MenuStyle.MENU_NAME_SIZE)
+	mode_drop.item_selected.connect(func(id: Variant) -> void:
+		cfg.auth_mode = str(id)
+		cfg.save_config()
+		print("[Komga] sign-in -> %s" % cfg.auth_mode)
+		show_mode_rows.call())
+	vbox.add_child(mode_drop)
+
+	ui.key = _add_options_text_field(vbox, "API key", cfg.api_key,
+		func(text: String) -> void:
+			cfg.api_key = text.strip_edges()
+			cfg.save_config()
+	, true)
+	ui.user = _add_options_text_field(vbox, "Username", cfg.username,
+		func(text: String) -> void:
+			cfg.username = text.strip_edges()
+			cfg.save_config())
+	ui.password = _add_options_text_field(vbox, "Password", cfg.password,
+		func(text: String) -> void:
+			cfg.password = text
+			cfg.save_config()
+	, true)
+	show_mode_rows.call()
+
+	vbox.add_child(MenuStyle.hint("Make an API key on your My Account page in Komga (Komga 1.20 or "
+		+ "later). The account needs the Page streaming role to read books from the server, and "
+		+ "the File download role to keep a copy on this device."))
+
+	_add_book_server_budget(vbox, cfg, KomgaConfig.CACHE_ROOT, cfg.cache_dir, "KomgaCache")
+	_add_book_server_test(vbox, "Komga", func() -> Dictionary:
+		return await KomgaServer.test_connection(self, cfg))
+
+
+## A smaller budget removes books at once, least recently used first, and never one open in the room.
+func _add_book_server_budget(vbox: VBoxContainer, cfg: BookServerConfig, cache_root: String,
+		cache_dir: Callable, tag: String) -> void:
 	var usage := MenuStyle.label("", 15, MenuStyle.COLOR_DESC)
 	var show_usage := func() -> void:
-		usage.text = "Downloaded books use %s of %s" % [ByteSize.human(KavitaCache.usage_bytes()),
+		usage.text = "Downloaded books use %s of %s" % [ByteSize.human(BookServerCache.usage_bytes(cache_root)),
 			ByteSize.human(cfg.cache_budget_bytes())]
 	_add_options_text_field(vbox, "Download budget (GB)", str(cfg.cache_budget_gb),
 		func(text: String) -> void:
@@ -1817,20 +1902,25 @@ func _build_kavita_options(vbox: VBoxContainer) -> void:
 			if v > 0.0:
 				cfg.cache_budget_gb = v
 				cfg.save_config()
-				KavitaCache.evict(KavitaCache.dir_for(cfg), cfg.cache_budget_bytes(), KavitaBrowser.open_book_paths(self))
+				BookServerCache.evict(str(cache_dir.call()), cfg.cache_budget_bytes(),
+					BookServerBrowser.open_book_paths(self), tag)
 				show_usage.call())
 	vbox.add_child(usage)
 	show_usage.call()
 
+
+## `test` is awaited and returns {ok, summary}.
+func _add_book_server_test(vbox: VBoxContainer, server: String, test: Callable) -> void:
+	var key := "%s:conn" % server.to_lower()
 	var test_btn := Button.new()
 	test_btn.text = "  Test connection  "
 	test_btn.custom_minimum_size = Vector2(0, 56)
 	test_btn.add_theme_font_size_override("font_size", 18)
 	test_btn.pressed.connect(func() -> void:
-		notify("kavita:conn", "⏳", "Contacting Kavita…", -1.0)
-		var res: Dictionary = await KavitaClient.test_connection(self, cfg)
-		print("[Kavita] test connection: %s" % res.summary)
-		notify("kavita:conn", "✅" if res.ok else "❌", str(res.summary), -1.0,
+		notify(key, "⏳", "Contacting %s…" % server, -1.0)
+		var res: Dictionary = await test.call()
+		print("[%s] test connection: %s" % [server, res.summary])
+		notify(key, "✅" if res.ok else "❌", str(res.summary), -1.0,
 			MenuToasts.DWELL_OK if res.ok else MenuToasts.DWELL_FAIL))
 	vbox.add_child(test_btn)
 

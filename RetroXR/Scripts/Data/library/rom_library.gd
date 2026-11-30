@@ -801,6 +801,11 @@ static func delete_library_entry(path: String, root: String) -> bool:
 ## A linked folder is unlinked, never walked: the music it points at lives
 ## somewhere this library does not own.
 static func _remove_tree(path: String) -> void:
+	# "" or a relative path opens the working folder, which is the project when
+	# run from the editor or a suite.
+	if path.is_empty() or not path.is_absolute_path() or path.begins_with("res://"):
+		push_warning("[RomLibrary] refusing to remove '%s': not an absolute folder" % path)
+		return
 	var dir := DirAccess.open(path)
 	if dir == null:
 		return

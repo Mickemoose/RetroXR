@@ -63,7 +63,9 @@ the menu's scripts read the theme while they load, and the reverse is a cycle
   The rail shows names beside its icons when the panel is wide enough and reads the menu's
   size when its deferred fit RUNS, not when it was queued.
 - `TabStrip.wrap(tabs, groups)` is a one-row `ChipBar` (overflow arrows, grouped tabs get a
-  second row) unless `wrapping_tabs`. Dispatch by tab title, never index.
+  second row) unless `wrapping_tabs`. Dispatch by tab title, never index. OPTIONS groups the
+  book servers under Books this way. A chip's icon is sized by `icon_max_width` and never
+  `expand_icon`, because a Button leaves an expanded icon out of its minimum width.
 - `MenuSettingGrid.arrange(page)` runs AFTER a page's rows are built and MOVES them into
   titled group panels, 1 to 3 columns by width (`COLUMN_MIN_WIDTH`). `MenuStyle.section()`
   starts a group. A row's small print is NOT drawn under it: it is stowed and read live by

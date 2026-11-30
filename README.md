@@ -40,7 +40,7 @@ inside text are not supported.
 
 To read from a **Kavita** server:
 
-1. Open **OPTIONS > Kavita** (beside RomM) and switch it on.
+1. Open **OPTIONS > Books** (beside RomM), pick **Kavita** and switch it on.
 2. Enter the server URL and an **Auth Key** from Kavita's Preferences > Clients. You can
    paste the OPDS URL from that page instead, which ends in the key and fills in both fields.
 3. Open the **Books** tab. Your Kavita libraries are at the bottom, with a search box that
@@ -49,7 +49,7 @@ To read from a **Kavita** server:
 Press a comic's or a PDF's title to read it from the server page by page, without downloading
 it first. Press its download button to keep a copy on the device. EPUBs are always downloaded,
 and a CBR, CB7 or CBT comic is saved as a CBZ built from the page images Kavita serves.
-Downloads stay under the storage limit set on the Kavita tab (5 GB by default). Past that limit,
+Downloads stay under the storage limit set in Kavita's settings (5 GB by default). Past that limit,
 RetroXR deletes the least recently used books first and keeps any book that is open in the
 room.
 
@@ -57,7 +57,31 @@ A book's reading direction comes from Kavita: the reading profile set for its se
 library, or right to left for a library of the Manga type. The Kavita account needs download
 permission. RetroXR never asks for your password. It saves the server URL and key in
 `kavita_config.json` beside `romm_config.json`, and you can revoke the key from Kavita. Use
-an HTTPS URL to encrypt the connection. Reading progress is saved on the device only.
+an HTTPS URL to encrypt the connection.
+
+A book read from the server keeps its reading progress in step with your Kavita account, and
+reaching the last page marks it read. A downloaded copy keeps its progress on the device only.
+
+To read from a **Komga** server:
+
+1. Open **OPTIONS > Books**, pick **Komga** and switch it on.
+2. Enter the server URL. You can paste Komga's OPDS URL instead.
+3. Pick how to sign in. An **API key** is the safer choice, because you can revoke it in Komga.
+   Make one on your My Account page (Komga 1.20 or later). For an older server, choose
+   **Username + password**.
+4. Open the **Books** tab. Komga's catalog is under Kavita's.
+
+Press a comic's or a PDF's title to read it from the server page by page, or its download button
+to keep a copy. EPUBs are downloaded, and a CBR comic is saved as a CBZ. The account needs Komga's
+Page streaming role to read from the server and its File download role to keep a copy. A book
+reads right to left when its series is set that way in Komga. RetroXR saves the settings in
+`komga_config.json` beside `romm_config.json`, and keeps the password only while Username +
+password is chosen. Use an HTTPS URL to encrypt the connection. Reading progress stays in step
+with your Komga account, as with Kavita.
+
+In a netplay session, each player opens a book read from a server through their own Kavita or
+Komga, so every player needs that server set up with the book on it. No server address, key or
+password is sent to the other players.
 
 A book's **Book Settings** panel has a **Reading direction** option. Right to left is meant
 for manga: the book opens from the other side, and each spread shows its right page first. A

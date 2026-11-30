@@ -251,6 +251,74 @@ index, so switching the direction renders no page again. The spine strip comes f
 cover's RIGHT edge (`_spine_strip_from(src, right_edge)`), and the back board updates it.
 `book_tests` `rtl/` covers it.
 
+### Books from a server: Kavita, Komga and OPDS (2026-11-29)
+
+The Books tab lists each book server under the books on the device. Kavita is read through its
+REST API, and Komga through **OPDS 1.2 with OPDS-PSE**, the only OPDS version that puts the page
+stream in the feed. The shared layer is `Scripts/Data/book_server/` and the `BookServerBrowser`
+and `BookServerArtCache` in `Scripts/UI/spawn_menu/`. `BookServers` maps a path's scheme to its
+page source, so PDFBook never names a server. `Scripts/Data/opds/` knows nothing about Komga,
+and `Scripts/Data/komga/` is the thin Komga layer on top of it.
+
+**Sign-in and credentials.** Komga 1.20 and later take an API key in `X-API-Key`, and HTTP Basic
+works on every version. The password is saved only while Basic is chosen, and `identity()`
+leaves it out, so a changed password keeps the downloads. Credentials go only to the catalog's
+own origin (`OpdsClient.headers_for`), and no request follows a redirect. Log lines go through
+`OpdsClient.redact`, because some servers put the key in the URL path.
+
+**Komga quirks** (`KomgaServer`):
+
+- A 401 is the sign-in. A 403 is a missing role, Page streaming for pages and File download for files.
+- A link that names another host is moved onto the configured server. A proxy that does not
+  pass the Host header on makes Komga write such links.
+- A GIF stream asks for `convert=png`, because Godot cannot decode GIF.
+- OPDS 1.2 has no reading direction and no series cover, so both come from the REST API.
+- A paged feed's `next` link drops any `size` the client sent, so the browser never sets one.
+
+A streamed Komga book's path is `komga://book/<id>?pages=<n>&stream=<template>`, with the
+template relative to the server's URL, so a saved room reopens it after an address change.
+
+**Netplay.** Peers share a streamed book by its path alone. Each peer opens it from its own
+server with its own sign-in, so no URL, key or password crosses the network.
+
+- Kavita's chapter ids count up from 1 on every server, so a Kavita path also carries the file's
+  name (`?file=<name>`) and `KavitaPages.open` refuses a chapter whose file differs.
+- Every path a peer supplies goes through `BookServers.sanitize`. A Komga template that is not
+  Komga's own page stream for that id is replaced, so a peer cannot choose a URL to fetch.
+- A device without the server set up, or whose server lacks the book, says so on the book. Komga
+  treats a 404 on the first page as a missing book, because a proxy may pass only `/opds/` on.
+
+**Read progress** (`BookServerProgress`). A value counts the server's pages from 0. `NONE` is the
+cover, and the page count means read to the end, which any spread showing the last page stands for.
+
+- Komga uses the feed's `pse:lastRead` when the book was listed within 120 s and this device has
+  not written it since, else `readProgress` from the REST API. It writes
+  `PATCH /api/v1/books/<id>/read-progress`. Fetching pages over OPDS never moves its progress.
+- Kavita reads `GET /api/Reader/get-progress` and writes `POST /api/Reader/progress`. Its sync
+  has not been run against a real Kavita server.
+- Only the page the reader settles on is written, 2 s after the last turn, with one write in
+  flight. A failed write never blocks reading and is retried. A closing book sends its waiting
+  page at once.
+
+**Where a streamed book opens** is `PDFBook._settle_server_progress`:
+
+- A fresh book opens at the server's page.
+- A restored book compares the room's page, `server_progress_base` (the value the room last saw
+  confirmed) and the server's page through `BookServerProgress.reconcile`. **The server wins
+  whenever it moved, even when the room moved too.** The user may want to change that. The room
+  wins only when the server did not move, and its page is then written. A room saved before
+  this field existed lets the server win whenever it holds any progress.
+- A book the server has as read to its end opens at its cover and writes nothing.
+- A netplay peer's copy follows the host and is never moved by its own server. Each peer still
+  writes the pages it is shown to its own account.
+
+`DevTools/net/book_progress_probe` (headless) and `DevTools/net/komga_probe` (windowed) run
+against a real Komga. Both passed against Komga 1.30.2.
+
+**Cache folders.** A book that never opened has `_cache_dir` "", and `DirAccess.get_files_at("")`
+lists the working folder, which is the project when run from the editor. `BookServerCache.evict`
+and `RomLibrary._remove_tree` therefore refuse "", a relative path and `res://`.
+
 ### Hardback
 
 `PDFBook.hardback` (export, **default off**, the "Hardcover" row of the book's

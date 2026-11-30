@@ -897,3 +897,12 @@ carries `blank` (seconds into a tape's blank run, -1 otherwise). An album's mani
 (`"side_b": true`), and a peer that assembles the album writes the `#SIDE B` line back into its `playlist.m3u8`
 (`NetObjectSync.assembled_playlist_text`), so its copy has the host's sides. Track lengths are measured on each peer
 from its own identical files; nothing about them is sent. `av-suite.md` "Side A and side B".
+
+## Books streamed from a book server (2026-11-30)
+
+A book read straight off Kavita or Komga (`kavita://`, `komga://`) has no file to hash. Each peer
+opens it from its own server with its own sign-in, and its pages follow the host through
+`EV_BOOK_PAGE`. The host sends the path and `book_server`, which holds the server kind and a
+fingerprint of its address for the peer's log line. No URL, key or password is sent. A path from a
+peer goes through `BookServers.sanitize` on whichever side receives it. See `books.md` for how the
+path names the book and how read progress is kept.

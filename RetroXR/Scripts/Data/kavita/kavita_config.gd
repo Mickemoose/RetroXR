@@ -9,16 +9,10 @@
 ## and the key (`apply_opds_url`). No password is ever asked for or kept: a leaked
 ## key can be revoked from the server, a leaked password cannot.
 class_name KavitaConfig
-extends RefCounted
+extends BookServerConfig
 
 
-## Server base URL, no trailing slash — e.g. "https://kavita.example.com".
-var base_url: String = ""
 var auth_key: String = ""
-var enabled: bool = false
-## Disk the books downloaded from Kavita may take; the least recently used go
-## first past it (KavitaCache). Streamed pages are not counted.
-var cache_budget_gb: float = 5.0
 
 
 ## True when there is enough configured to attempt a request.
@@ -26,17 +20,11 @@ func is_configured() -> bool:
 	return enabled and not base_url.is_empty() and not auth_key.is_empty()
 
 
-## False when the server is plain http, so the panel can say the key crosses the
-## network unprotected. An empty URL is not a complaint.
-func is_encrypted() -> bool:
-	return base_url.is_empty() or base_url.begins_with("https://")
+func identity() -> String:
+	return base_url + "\n" + auth_key
 
 
 ## Headers for any /api/** request. Empty when there is no key.
-func cache_budget_bytes() -> int:
-	return int(cache_budget_gb * 1024.0 * 1024.0 * 1024.0)
-
-
 func auth_headers() -> PackedStringArray:
 	if auth_key.is_empty():
 		return PackedStringArray()

@@ -32,6 +32,7 @@ const SECTIONS: Array = [
 		["Michroma (RETRO XR appliance lettering and displays)", "The Michroma Project Authors", "OFL 1.1"],
 		["RomM",             "RomM contributors", "AGPL v3"],
 		["Kavita (logo)",    "Kavita contributors", "GPL v3"],
+		["Komga (logo)",     "Gauthier Roebroeck, based on an icon by Freepik (flaticon.com)", "MIT"],
 		["buram (Sega CD backup RAM)", "Ian Karlsson", "MIT"],
 	], "libretro-godot began as a fork of SK.Libretro.Godot by SKurdt (MIT)."],
 

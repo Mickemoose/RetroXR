@@ -543,6 +543,13 @@ func _local_paths_only(entry: Dictionary) -> Dictionary:
 		var raw := str(out.get(key, ""))
 		if raw.is_empty():
 			continue
+		# A streamed book names no file. Its path is rebuilt so a peer cannot make
+		# this machine fetch a URL of its choosing.
+		if key == "pdf_path" and BookServers.is_remote(raw):
+			out[key] = BookServers.sanitize(raw)
+			if str(out[key]).is_empty():
+				push_warning("[NetObjectSync] refused a peer's streamed book path: %s" % raw)
+			continue
 		var p := raw.simplify_path()
 		if p == root or p.begins_with(root + "/"):
 			continue
@@ -1585,6 +1592,10 @@ func _augment_file_fields(node: Node, entry: Dictionary) -> void:
 			call_deferred("_on_music_hashed", album_net_id, album, m))
 		return
 	var path := str(node.get(d["prop"]))
+	if str(d["kind"]) == "book" and BookServers.is_remote(path):
+		# Nothing to hash or serve: each peer opens the book from its own server.
+		entry["book_server"] = BookServers.net_identity(path)
+		return
 	if path.is_empty() or not FileAccess.file_exists(path):
 		return
 	var md5 := str(node.get_meta("net_md5", ""))
@@ -1660,6 +1671,9 @@ func _resolve_file_fields(node: Node, entry: Dictionary) -> void:
 			return
 		_start_album_fetch(node, album_name, tracks)
 		return
+	if kind == "book" and BookServers.is_remote(path):
+		_resolve_streamed_book(node, entry, path)
+		return
 	if not path.is_empty() and FileAccess.file_exists(path):
 		return   # host's path happens to exist here (same machine / shared lib)
 	var md5 := str(entry.get("file_md5", ""))
@@ -1696,6 +1710,30 @@ func _resolve_file_fields(node: Node, entry: Dictionary) -> void:
 	if node.has_method("net_set_download_status"):
 		node.call("net_set_download_status", "DOWNLOADING…")
 	_nm.file_transfer().request_file(md5, kind, size, path.get_extension())
+
+
+## Client: a streamed book arrives as its path alone. This device opens it from its own
+## server with its own sign-in and turns pages with the host, so no credential crosses the network.
+func _resolve_streamed_book(node: Node, entry: Dictionary, path: String) -> void:
+	var clean := BookServers.sanitize(path)
+	if clean.is_empty():
+		push_warning("[NetObjectSync] the host's streamed book path names no book: %s" % path)
+		node.set("pdf_path", "")
+		return
+	node.set("net_follows_host", true)
+	var kind := BookServers.kind_of(clean)
+	var server_name := BookServers.display_name(kind)
+	var identity: Variant = entry.get("book_server", {})
+	var host_server := str((identity as Dictionary).get("server", "")) if identity is Dictionary else ""
+	var mine := BookServers.server_fingerprint(kind)
+	var here := "nowhere: %s is not set up on this device" % server_name
+	if not mine.is_empty():
+		here = "this device's %s (server %s, %s)" % [server_name, mine,
+			"the same address" if mine == host_server else "another address"]
+	print("[NetObjectSync] book %s is streamed by the host from its %s (server %s); it opens from %s"
+		% [clean, server_name, host_server if not host_server.is_empty() else "unknown", here])
+	if clean != path:
+		node.set("pdf_path", clean)
 
 
 func _wire_transfer_signals() -> void:

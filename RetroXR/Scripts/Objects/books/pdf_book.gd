@@ -102,8 +102,15 @@ enum _Format { PDF, CBZ, EPUB, REMOTE }
 
 const EPUB_PROVIDER := preload("res://Scripts/Data/epub/epub_page_provider.gd")
 var _epub_provider: Node = null
-## A book read straight off Kavita (kavita://chapter/<id>), pages fetched as turned.
-var _remote: KavitaPages = null
+## A book read straight off a server (kavita://, komga://), pages fetched as turned.
+var _remote: BookServerPages = null
+## The server progress the room last saw confirmed, saved with the room and weighed
+## by _settle_server_progress.
+var server_progress_base := BookServerProgress.NONE
+## Set by NetObjectSync on a peer's copy, whose open page the host decides.
+var net_follows_host := false
+## {path, value}, kept across a reload of the same book while its last write may be on the way.
+var _carried_progress := {}
 var _epub_generation := 0
 
 var _state: BookState = BookState.CLOSED
@@ -531,7 +538,7 @@ func load_pdf(path: String) -> void:
 	_loading = false
 
 	var ext := path.get_extension().to_lower()
-	if KavitaPages.is_remote(path):
+	if BookServers.is_remote(path):
 		_load_remote(path, _epub_generation)
 	elif ext == "epub":
 		_load_epub(path, _epub_generation)
@@ -578,8 +585,8 @@ func _load_pdf_internal(path: String) -> void:
 		_show_load_failure("Manual viewer unavailable")
 		return
 
-	# PDFium opens the path itself, so a Godot path (user://, as Kavita's
-	# downloads are) must be made a real one first.
+	# PDFium opens the path itself, so a Godot path (user://, as a book
+	# server's downloads are) must be made a real one first.
 	if not _renderer.open(ProjectSettings.globalize_path(path)):
 		push_error("[PDFBook] Failed to open PDF: %s" % path)
 		_renderer = null
@@ -630,13 +637,13 @@ func _load_pdf_internal(path: String) -> void:
 		pdf_path, _page_count, _leaf_count, _book_width, book_height])
 
 
-## A comic or PDF on Kavita, read without downloading it: the page count and
-## shape come from the server, the pages as they are wanted (_request_page_render).
+## A comic or PDF on a book server, read without downloading it: the page count
+## and shape come from the server, the pages as they are wanted (_request_page_render).
 func _load_remote(path: String, generation: int) -> void:
 	_format = _Format.REMOTE
-	var remote := KavitaPages.new()
+	var remote := BookServers.pages_for(path)
 	_remote = remote
-	net_set_download_status("Opening from Kavita" + char(8230))
+	net_set_download_status("Opening from %s" % remote.server_name() + char(8230))
 	var why: String = await remote.open(self, path)
 	if generation != _epub_generation or _remote != remote:
 		return
@@ -658,11 +665,15 @@ func _load_remote(path: String, generation: int) -> void:
 	DirAccess.make_dir_recursive_absolute(_cache_dir)
 	_start_closed()
 	_apply_dimensions()
+	var jumped := _settle_server_progress(remote)
 	_consume_pending_page()
-	print("[PDFBook] Streaming from Kavita: %s (%d pages, %d leaves)" % [path, _page_count, _leaf_count])
+	if jumped:
+		_report_page(false)
+	print("[PDFBook] Streaming from %s: %s (%d pages, %d leaves)" % [remote.server_name(), path,
+		_page_count, _leaf_count])
 
 
-## One page off Kavita: fetched to a file, decoded and finished on the pool like
+## One page off a book server: fetched to a file, decoded and finished on the pool like
 ## a CBZ page, and kept in the page cache, so the next time it comes from disk.
 func _fetch_remote_page(page_index: int, content: int, src_index: int, cache_path: String,
 		compress: bool, blocks_path: String, rtl: bool) -> void:
@@ -675,10 +686,11 @@ func _fetch_remote_page(page_index: int, content: int, src_index: int, cache_pat
 	if not res.ok:
 		DirAccess.remove_absolute(tmp)
 		_pending_renders.erase(page_index)
-		push_warning("[PDFBook] Kavita page %d did not arrive: %s" % [src_index, KavitaClient.describe_error(res)])
+		push_warning("[PDFBook] %s page %d did not arrive: %s" % [remote.server_name(), src_index,
+			remote.describe_error(res)])
 		return
 	_render_tasks.append(WorkerThreadPool.add_task(func():
-		var img := KavitaPages.decode(FileAccess.get_file_as_bytes(tmp))
+		var img := BookServerPages.decode_image(FileAccess.get_file_as_bytes(tmp))
 		DirAccess.remove_absolute(tmp)
 		img = _crop_to_half(img, content)
 		_fit_page(img)
@@ -848,6 +860,8 @@ func set_page(state: int, leaf: int) -> void:
 	if _page_count == 0:
 		_pending_page = {"state": state, "leaf": leaf}
 		return
+	# Every page shown here counts as seen by this device's sign-in.
+	_note_server_progress(state, leaf)
 	# A page change arriving from the host (or a restore) while somebody is
 	# mid-drag must not delete the leaf out of their hand. Hold it and apply on
 	# release — _pending_page already means exactly "apply this once we can".
@@ -1187,11 +1201,144 @@ func _consume_pending_page() -> void:
 	set_page(int(p.get("state", 0)), int(p.get("leaf", 0)))
 
 
-## Broadcast the page we landed on so other players' copies follow along.
-func _report_page() -> void:
+## Broadcast the page we landed on so other players' copies follow along, and
+## let a streamed book's server know unless `note` is false.
+func _report_page(note := true) -> void:
+	if note:
+		_note_server_progress(int(_state), _current_leaf)
 	if NetworkManager.is_active() and not NetworkManager.is_event_applying():
 		NetworkManager.report_event(NetEvents.Event.EV_BOOK_PAGE,
 			{"book": self, "state": int(_state), "leaf": _current_leaf})
+
+
+# -- Read progress on a book server --------------------------------------------
+# A progress value counts the server's pages from 0. NONE is the cover, and the page
+# count means read to the end, which any spread showing the last page stands for.
+
+## The furthest page in view in reading order, in the server's pages.
+func _server_progress_of(state: int, leaf: int) -> int:
+	if _remote == null or _page_count == 0 or _content_count == 0:
+		return BookServerProgress.NONE
+	var furthest := -1
+	for page: int in _pages_in_view(state, leaf):
+		furthest = maxi(furthest, _content_index(page))
+	if furthest >= _content_count - 1:
+		return _remote.page_total
+	@warning_ignore("integer_division")
+	var src := furthest / 2 if half_page_mode else furthest
+	return src if src > 0 else BookServerProgress.NONE
+
+
+func _pages_in_view(state: int, leaf: int) -> Array[int]:
+	var out: Array[int] = []
+	match state:
+		BookState.CLOSED:
+			out.append(0)
+		BookState.LAST_PAGE:
+			out.append(_page_count - 1)
+		_:
+			out.append(leaf * 2 + 1)
+			if leaf * 2 + 2 < _page_count:
+				out.append(leaf * 2 + 2)
+	return out
+
+
+func _spread_of_progress(value: int) -> Dictionary:
+	if _remote == null or _content_count == 0 or value == BookServerProgress.NONE:
+		return _start_spread()
+	var content := _content_count - 1
+	if value < _remote.page_total:
+		content = clampi(value * 2 if half_page_mode else value, 0, _content_count - 1)
+	var page := _page_count - 1 - content if is_right_to_left() else content
+	if page <= 0:
+		return {"state": BookState.CLOSED, "leaf": 0}
+	@warning_ignore("integer_division")
+	var leaf := (page - 1) / 2
+	if leaf >= _leaf_count - 1:
+		return {"state": BookState.LAST_PAGE, "leaf": maxi(_leaf_count - 1, 0)}
+	return {"state": BookState.OPEN, "leaf": leaf}
+
+
+## Where a freshly loaded book lies (_start_closed).
+func _start_spread() -> Dictionary:
+	if is_right_to_left():
+		return {"state": BookState.LAST_PAGE, "leaf": maxi(_leaf_count - 1, 0)}
+	return {"state": BookState.CLOSED, "leaf": 0}
+
+
+## One number per spread, so two pages in view together compare equal.
+func _spread_key(state: int, leaf: int) -> int:
+	match state:
+		BookState.CLOSED:
+			return 0
+		BookState.LAST_PAGE:
+			return _leaf_count + 1
+	return clampi(leaf, 0, maxi(_leaf_count - 1, 0)) + 1
+
+
+func _progress_key(value: int) -> int:
+	var at := _spread_of_progress(value)
+	return _spread_key(int(at.state), int(at.leaf))
+
+
+## A spread that already shows the server's page is no news, so a server at page 3
+## is not rewritten as page 4 by the spread that shows both.
+func _note_server_progress(state: int, leaf: int) -> void:
+	if _remote == null or _remote.progress == null or _page_count == 0:
+		return
+	var keeper := _remote.progress
+	var value := _server_progress_of(state, leaf)
+	if _progress_key(value) == _progress_key(keeper.confirmed):
+		value = keeper.confirmed
+	keeper.note(value)
+
+
+## Saved as `server_progress_base`.
+func server_progress_now() -> int:
+	if _remote != null and _remote.progress != null:
+		return _remote.progress.confirmed
+	return server_progress_base
+
+
+## Picks where a streamed book opens and returns true when it moved off the room's page.
+## A peer's copy follows the host, a fresh book opens at the server's page, and a restored
+## book follows BookServerProgress.reconcile. A book read to its end opens at its cover,
+## and that opening writes nothing.
+func _settle_server_progress(remote: BookServerPages) -> bool:
+	var keeper := remote.progress
+	if keeper == null:
+		return false
+	var server := remote.server_progress
+	if not _carried_progress.is_empty():
+		# A reload after a page mode change keeps the newest page, which may still be in flight.
+		if str(_carried_progress.path) == pdf_path:
+			server = int(_carried_progress.value)
+		_carried_progress = {}
+	var tag := remote.server_name()
+	if net_follows_host:
+		print("[PDFBook] %s: a netplay peer's copy, so it follows the host's page; %s has this sign-in %s"
+			% [pdf_path, tag, keeper.describe(server)])
+		return false
+	var restored := not _pending_page.is_empty()
+	var verdict := "fresh"
+	if restored:
+		verdict = BookServerProgress.reconcile(
+			_spread_key(int(_pending_page.get("state", 0)), int(_pending_page.get("leaf", 0))),
+			_progress_key(server_progress_base), _progress_key(server))
+	print("[PDFBook] %s: %s has this sign-in %s; the room %s; %s" % [pdf_path, tag, keeper.describe(server),
+		"saved the book at %s, after %s last confirmed %s" % [keeper.describe(_server_progress_of(
+			int(_pending_page.get("state", 0)), int(_pending_page.get("leaf", 0)))), tag,
+			keeper.describe(server_progress_base)] if restored else "spawned it fresh",
+		{"fresh": "it opens at the server's page", "agree": "they agree", "room": "the room's page stays and is written",
+			"server": "the server's page wins"}[verdict]])
+	if verdict == "agree" or verdict == "room":
+		return false
+	if server == BookServerProgress.NONE or server >= remote.page_total:
+		# The start: shut on the cover, where _start_closed left it.
+		_pending_page = {}
+		return restored
+	_pending_page = _spread_of_progress(server)
+	return true
 
 
 # ── Async page texture loading ────────────────────────────────────────────────
@@ -1506,6 +1653,9 @@ func _reap_render_tasks(block: bool = false) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
 		_reap_render_tasks(true)
+		# A streamed book may still hold its first page on disk.
+		if _remote != null:
+			_remote.close()
 
 
 ## Called on main thread when a background page render completes. `strip` is
@@ -4342,6 +4492,10 @@ func _rebuild_highlight_overlays() -> void:
 
 func _cleanup() -> void:
 	_epub_generation += 1
+	if _remote != null:
+		if _remote.progress != null:
+			_carried_progress = {"path": pdf_path, "value": _remote.progress.latest()}
+		_remote.close()
 	_remote = null
 	if is_instance_valid(_epub_provider):
 		_epub_provider.queue_free()
